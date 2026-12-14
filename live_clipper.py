@@ -9,6 +9,7 @@ import re
 import shutil
 import string
 import subprocess
+import tempfile
 import time
 import uuid
 from urllib.parse import urlparse
@@ -39,7 +40,7 @@ ACTIVE = ("scheduled", "waiting", "recording", "paused", "ended")
 LANGUAGES = ("en", "hi")
 SENSITIVITY = {"low": 3.5, "medium": 2.5, "high": 1.8}
 JOB_OPTION_KEYS = ("target_clips", "clip_min_seconds", "clip_max_seconds",
-                   "auto_hook", "auto_hook_style", "layouts")
+                   "auto_hook", "auto_hook_style", "layouts", "facecam")
 UPCOMING_HINTS = ("will begin", "begin in", "upcoming", "premiere", "scheduled")
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
@@ -104,12 +105,14 @@ def read_segments(list_path):
     return out
 
 
-def recorder_cmd(formats, chunk_dir, state_dir, run, start_number, chunk_seconds):
+def recorder_cmd(formats, chunk_dir, state_dir, run, start_number, chunk_seconds, start_indexes=None):
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
-    for f in formats:
+    for n, f in enumerate(formats):
         ua = (f.get("http_headers") or {}).get("User-Agent")
         if ua:
             cmd += ["-user_agent", ua]
+        if start_indexes and start_indexes[n] is not None:
+            cmd += ["-live_start_index", str(int(start_indexes[n]))]
         cmd += ["-i", f["url"]]
     audio_input = len(formats) - 1
     cmd += ["-map", "0:v:0", "-map", f"{audio_input}:a:0", "-c", "copy",
@@ -139,13 +142,148 @@ def is_upcoming_error(message):
     return any(h in text for h in UPCOMING_HINTS)
 
 
-def _extract(url):
+def fmt_position(seconds):
+    t = max(0, int(round(seconds)))
+    return f"{t // 3600:02d}:{t % 3600 // 60:02d}:{t % 60:02d}"
+
+
+def stream_start(info):
+    now = time.time()
+    for key in ("release_timestamp", "timestamp"):
+        value = (info or {}).get(key)
+        if isinstance(value, (int, float)) and 0 < value <= now:
+            return float(value)
+    return None
+
+
+def parse_playlist(text, now=None):
+    """``[(start_epoch, duration)]`` of a media playlist, or None for anything else."""
+    now = time.time() if now is None else now
+    if "#EXT-X-STREAM-INF" in text or "#EXTINF" not in text:
+        return None
+    durations = [float(x) for x in re.findall(r"#EXTINF:([\d.]+)", text)]
+    first = re.search(r"#EXT-X-PROGRAM-DATE-TIME:([^\s]+)", text)
+    start = None
+    if first:
+        try:
+            start = datetime.datetime.fromisoformat(first.group(1).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            start = None
+    if start is None:
+        start = now - sum(durations)
+    out, at = [], start
+    for d in durations:
+        out.append((at, d))
+        at += d
+    return out
+
+
+def locate_segment(segments, target):
+    """``(index, earliest_epoch)``: the segment that holds ``target``, None when
+    the playlist no longer reaches back that far."""
+    if not segments:
+        return None, None
+    earliest = segments[0][0]
+    if target < earliest:
+        return None, earliest
+    index = 0
+    for i, (begin, _d) in enumerate(segments):
+        if begin <= target:
+            index = i
+        else:
+            break
+    return index, earliest
+
+
+def _fetch_playlist(fmt):
+    r = httpx.get(fmt["url"], headers=fmt.get("http_headers") or {}, timeout=30, follow_redirects=True)
+    r.raise_for_status()
+    return r.text
+
+
+def format_for(quality):
+    try:
+        height = int(quality)
+    except (TypeError, ValueError):
+        height = 0
+    if height <= 0:
+        return ("bestvideo[protocol^=m3u8]+bestaudio[protocol^=m3u8]/"
+                "best[protocol^=m3u8]/bestvideo+bestaudio/best")
+    return (f"bestvideo[height={height}][protocol^=m3u8]+bestaudio[protocol^=m3u8]/"
+            f"best[height={height}][protocol^=m3u8]/"
+            f"bestvideo[height<={height}][protocol^=m3u8]+bestaudio[protocol^=m3u8]/"
+            f"best[height<={height}][protocol^=m3u8]/best[protocol^=m3u8]")
+
+
+def list_qualities(info):
+    best = {}
+    for f in (info or {}).get("formats") or []:
+        height = f.get("height")
+        if not height or str(f.get("vcodec") or "none") == "none":
+            continue
+        if not str(f.get("protocol") or "").startswith("m3u8"):
+            continue
+        fps = f.get("fps") or 0
+        codec = str(f.get("vcodec") or "").split(".")[0]
+        cur = best.get(height)
+        if cur is None or fps > cur["fps"]:
+            best[height] = {"height": int(height), "fps": int(fps), "codec": codec}
+    out = sorted(best.values(), key=lambda q: -q["height"])
+    for q in out:
+        q["label"] = f"{q['height']}p{q['fps'] if q['fps'] > 30 else ''}" + (f" · {q['codec']}" if q["codec"] else "")
+    return out
+
+
+def cookie_file_for(url):
+    host = (urlparse(str(url or "")).hostname or "").lower()
+    if not (host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com")):
+        return None
+    path = os.environ.get("LIVE_COOKIES_FILE") or os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                               "cookies", "youtube.txt")
+    return path if os.path.isfile(path) else None
+
+
+class _CookieCopy:
+    def __init__(self, url):
+        self.path = None
+        src = cookie_file_for(url)
+        if src:
+            fd, self.path = tempfile.mkstemp(prefix="livecookies_", suffix=".txt")
+            os.close(fd)
+            try:
+                shutil.copyfile(src, self.path)
+            except OSError:
+                self.path = None
+
+    def __enter__(self):
+        return self.path
+
+    def __exit__(self, *exc):
+        if self.path:
+            try:
+                os.remove(self.path)
+            except OSError:
+                pass
+
+
+def js_runtimes():
+    for name in ("deno", "bun", "node"):
+        if shutil.which(name):
+            return {name: {}}
+    return {}
+
+
+def _extract(url, quality=None):
     import ssrf_guard
     import yt_dlp
     opts = {"quiet": True, "no_warnings": True, "noplaylist": True,
-            "skip_download": True, "cachedir": False, "format": FORMAT}
-    with ssrf_guard.guarded(), yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=False)
+            "skip_download": True, "cachedir": False, "format": format_for(quality),
+            "js_runtimes": js_runtimes()}
+    with _CookieCopy(url) as cookies:
+        if cookies:
+            opts["cookiefile"] = cookies
+        with ssrf_guard.guarded(), yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
     ssrf_guard.assert_public_urls(info)
     return info
 
@@ -243,8 +381,12 @@ def _kill_recorders():
 class LiveSession:
     def __init__(self, url, save_dir, chunk_minutes, start_at=None, language=None, job_options=None,
                  delete_recordings=True, chat_spikes_on=False, chat_lead=chat_spikes.DEFAULT_LEAD,
-                 chat_sensitivity="medium", style=None, record_only=False):
+                 chat_sensitivity="medium", style=None, record_only=False, start_offset=None,
+                 quality=None):
         self.id = uuid.uuid4().hex[:12]
+        self.quality = int(quality) if str(quality or "").isdigit() and int(quality) > 0 else None
+        self.start_offset = float(start_offset) if start_offset is not None else None
+        self.offset_used = False
         self.record_only = bool(record_only)
         self.delete_recordings = bool(delete_recordings)
         self.channel = chat_spikes.channel_from_url(url)
@@ -306,6 +448,8 @@ class LiveSession:
             "error": self.error, "dir": self.dir, "chunkMinutes": self.chunk_seconds / 60,
             "startAt": self.start_at, "language": self.language or "auto",
             "deleteRecordings": self.delete_recordings, "recordOnly": self.record_only,
+            "startOffset": self.start_offset, "offsetUsed": self.offset_used, "quality": self.quality,
+            "jobOptions": self.job_options, "captionStyle": self.caption_style,
             "chatSpikes": self.chat_spikes, "chatLead": self.chat_lead,
             "chatSensitivity": self.chat_sensitivity,
             "chatMessages": self.chat.total if self.chat is not None else 0,
@@ -345,6 +489,9 @@ class LiveSession:
         s.job_options = clean_job_options(data.get("jobOptions"))
         s.delete_recordings = data.get("deleteRecordings") is not False
         s.record_only = bool(data.get("recordOnly"))
+        s.start_offset = data.get("startOffset")
+        s.quality = int(data["quality"]) if str(data.get("quality") or "").isdigit() else None
+        s.offset_used = bool(data.get("offsetUsed"))
         s.chat_spikes = bool(data.get("chatSpikes")) and s.channel is not None
         s.chat_lead = max(5.0, min(60.0, float(data.get("chatLead") or chat_spikes.DEFAULT_LEAD)))
         s.chat_sensitivity = data.get("chatSensitivity") if data.get("chatSensitivity") in SENSITIVITY else "medium"
@@ -413,7 +560,7 @@ class LiveSession:
 
     async def start_recorder(self):
         try:
-            info = await asyncio.to_thread(_extract, self.url)
+            info = await asyncio.to_thread(_extract, self.url, self.quality)
         except Exception as e:
             if is_upcoming_error(e):
                 return "upcoming"
@@ -431,9 +578,39 @@ class LiveSession:
             return "no recordable format"
         os.makedirs(self.chunk_dir, exist_ok=True)
         os.makedirs(self.state_dir, exist_ok=True)
+        indexes = None
+        if self.start_offset is not None and not self.offset_used:
+            begun = stream_start(info)
+            if begun is None:
+                return "offset:this stream does not say when it began, so a position in it cannot be used"
+            target = begun + self.start_offset
+            if target > time.time() + 5:
+                self.start_at = target
+                self.state = "scheduled"
+                self.offset_used = True
+                self.note(f"the stream has not reached {fmt_position(self.start_offset)} yet; "
+                          f"recording starts when it does")
+                return "scheduled"
+            indexes = []
+            for f in formats:
+                try:
+                    text = await asyncio.to_thread(_fetch_playlist, f)
+                except Exception as e:
+                    return f"offset:could not read the stream's playlist ({str(e)[:120]})"
+                segments = parse_playlist(text)
+                if segments is None:
+                    return "offset:this stream cannot be started from a position, only from now"
+                index, earliest = locate_segment(segments, target)
+                if index is None:
+                    return (f"offset:this platform keeps only part of the stream: it can be recorded from "
+                            f"{fmt_position(earliest - begun)} onward")
+                indexes.append(index)
+            self.note(f"recording from {fmt_position(self.start_offset)} into the stream")
         self.run += 1
         cmd = recorder_cmd(formats, self.chunk_dir, self.state_dir, self.run,
-                           self.next_index, self.chunk_seconds)
+                           self.next_index, self.chunk_seconds, indexes)
+        if indexes is not None:
+            self.offset_used = True
         log = open(os.path.join(self.state_dir, "ffmpeg.log"), "ab")
         try:
             self.recorder = subprocess.Popen(cmd, stdin=subprocess.PIPE,
@@ -493,7 +670,12 @@ class LiveSession:
             self.error = None
             self.waiting_noted = False
             return
-        if err == "cancelled":
+        if err in ("cancelled", "scheduled"):
+            return
+        if err.startswith("offset:"):
+            self.error = err[7:]
+            self.state = "error"
+            self.note(self.error)
             return
         if err == "upcoming":
             self.next_try = time.time() + WAIT_RETRY_SECONDS
@@ -657,6 +839,30 @@ class LiveSession:
         self._drop(chunk["file"])
         chunk["status"] = "done"
         self.note(f"part {chunk['index']} done: {chunk['clips']} clip(s) saved")
+
+    def update_settings(self, body):
+        options = dict(self.job_options)
+        raw = body.get("job_options")
+        if isinstance(raw, dict):
+            for key in JOB_OPTION_KEYS:
+                if key in raw:
+                    if raw[key] in (None, ""):
+                        options.pop(key, None)
+                    else:
+                        options[key] = raw[key]
+            self.job_options = clean_job_options(options)
+        if "caption_style" in body:
+            style = body["caption_style"]
+            self.caption_style = caption_style.resolve(style) if isinstance(style, dict) and style else None
+        if body.get("chat_lead_seconds") not in (None, ""):
+            try:
+                self.chat_lead = max(5.0, min(60.0, float(body["chat_lead_seconds"])))
+            except (TypeError, ValueError):
+                pass
+        if body.get("chat_sensitivity") in SENSITIVITY:
+            self.chat_sensitivity = body["chat_sensitivity"]
+        self.note("clip settings changed: they apply from the next recording clipped")
+        self.save()
 
     async def sync_chat(self):
         want = self.chat_spikes and self.state == "recording"
@@ -834,19 +1040,38 @@ def _probe(url):
     import ssrf_guard
     import yt_dlp
     opts = {"quiet": True, "no_warnings": True, "noplaylist": True,
-            "skip_download": True, "cachedir": False}
+            "skip_download": True, "cachedir": False, "js_runtimes": js_runtimes()}
     try:
-        with ssrf_guard.guarded(), yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=False, process=False)
+        with _CookieCopy(url) as cookies:
+            if cookies:
+                opts["cookiefile"] = cookies
+            with ssrf_guard.guarded(), yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False, process=False)
     except Exception as e:
         if is_upcoming_error(e):
             return {"live": True, "status": "is_upcoming", "title": None}
         return {"live": False, "status": None, "title": None}
+    begun = stream_start(info)
     status = (info or {}).get("live_status")
     if status is None and (info or {}).get("is_live"):
         status = "is_live"
     return {"live": status in ("is_live", "is_upcoming"), "status": status,
-            "title": (info or {}).get("title")}
+            "title": (info or {}).get("title"),
+            "elapsed": round(time.time() - begun) if begun and status == "is_live" else None}
+
+
+@router.get("/api/live/qualities")
+async def live_qualities(request: Request, url: str = ""):
+    _guard(request)
+    url = url.strip()
+    if not url:
+        return {"qualities": []}
+    try:
+        await _core()._validate_source_url(url)
+        info = await asyncio.to_thread(_extract, url, None)
+    except Exception:
+        return {"qualities": []}
+    return {"qualities": list_qualities(info)}
 
 
 @router.get("/api/live/probe")
@@ -921,6 +1146,12 @@ async def live_start(request: Request):
         raise HTTPException(status_code=400, detail="Paste the live stream URL")
     if not save_dir or not os.path.isabs(save_dir):
         raise HTTPException(status_code=400, detail="Choose a save folder (a full path, e.g. D:\\Clips)")
+    try:
+        start_offset = float(body["start_offset"]) if body.get("start_offset") not in (None, "") else None
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="start_offset must be a number of seconds")
+    if start_offset is not None and start_offset < 0:
+        raise HTTPException(status_code=400, detail="start_offset cannot be negative")
     record_only = body.get("record_only") is True
     low, high = (1, 720) if record_only else (5, 60)
     if not low <= chunk_minutes <= high:
@@ -938,7 +1169,8 @@ async def live_start(request: Request):
                           chat_lead=body.get("chat_lead_seconds") or chat_spikes.DEFAULT_LEAD,
                           chat_sensitivity=str(body.get("chat_sensitivity") or "medium").lower(),
                           style=body.get("caption_style") if isinstance(body.get("caption_style"), dict) else None,
-                          record_only=record_only)
+                          record_only=record_only, start_offset=start_offset,
+                          quality=body.get("quality"))
     try:
         os.makedirs(session.chunk_dir, exist_ok=True)
         os.makedirs(session.state_dir, exist_ok=True)
@@ -952,6 +1184,20 @@ async def live_start(request: Request):
     _registry_set(session.id, session.dir)
     session.task = asyncio.create_task(session.loop())
     return session.public()
+
+
+@router.put("/api/live/{session_id}/settings")
+async def live_settings(request: Request, session_id: str):
+    _guard(request)
+    s = _session(session_id)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Send a JSON object")
+    s.update_settings(body)
+    return s.public()
 
 
 @router.post("/api/live/{session_id}/pause")

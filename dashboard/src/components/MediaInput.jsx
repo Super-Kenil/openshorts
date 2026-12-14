@@ -74,6 +74,7 @@ export default function MediaInput({ onProcess, isProcessing }) {
     const [layout, setLayout] = useServerSetting('layout', 'auto', { key: 'os_layout' });
     const [language, setLanguage] = useServerSetting('language', 'en', { key: 'os_language' });
     const [captionStyle, setCaptionStyle, settingsReady] = useServerSetting('caption_style', DEFAULT_CAPTION_STYLE);
+    const [facecam, setFacecam] = useServerSetting('facecam', true);
     const [chatSpikes, setChatSpikes] = useServerSetting('chat_spikes', true);
     const [chatLead, setChatLead] = useServerSetting('chat_lead_seconds', 25);
     const [chatSensitivity, setChatSensitivity] = useServerSetting('chat_sensitivity', 'medium');
@@ -169,6 +170,7 @@ export default function MediaInput({ onProcess, isProcessing }) {
             layout,
             language,
             captionStyle,
+            facecam,
             chatSpikes: isTwitch && chatSpikes,
             chatLead,
             chatSensitivity,
@@ -430,6 +432,23 @@ export default function MediaInput({ onProcess, isProcessing }) {
                         )}
                     </div>
                 )}
+
+                <div className="mt-5 rounded-card border border-rule2 p-3 sm:p-4 space-y-1.5">
+                    <label className="flex items-center gap-2 text-sm text-ink cursor-pointer select-none">
+                        <input
+                            type="checkbox"
+                            checked={facecam}
+                            onChange={(e) => setFacecam(e.target.checked)}
+                            className="w-4 h-4 accent-[var(--color-accent)] cursor-pointer"
+                        />
+                        show the facecam while the streamer speaks
+                    </label>
+                    <p className="text-[11px] leading-relaxed text-muted">
+                        For gameplay with a facecam in a corner: the whole game stays in view, and the facecam
+                        appears below it only while the streamer's mouth moves, not when the game itself has voices.
+                        Unchecked: gameplay only, the facecam is blurred out. The streamer's voice is kept either way.
+                    </p>
+                </div>
 
                 <CaptionStudio value={captionStyle} onChange={setCaptionStyle} ready={settingsReady} />
 

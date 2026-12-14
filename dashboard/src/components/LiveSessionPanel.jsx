@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Pause, Play, Square, Loader2, FolderOpen, AlertTriangle, Film, Terminal } from 'lucide-react';
 import { getApiUrl } from '../config';
 import { LIVE_ACTIVE_STATES, fmtWhen } from '../lib/live';
+import LiveSettings from './LiveSettings';
 
 const STATE_TEXT = {
   scheduled: 'scheduled',
@@ -71,6 +72,8 @@ export default function LiveSessionPanel({ session: s, busy, onAct }) {
       </div>
 
       {s.error && <p className="text-warn text-sm flex items-center gap-2"><AlertTriangle size={14} /> {s.error}</p>}
+
+      {active && <LiveSettings session={s} />}
 
       <div className="rounded-card border border-rule bg-black overflow-hidden aspect-video flex items-center justify-center">
         {current ? (

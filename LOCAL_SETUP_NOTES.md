@@ -93,3 +93,10 @@ Optional: `WHISPER_MODEL_HI=<model>` to use a different Whisper model for Hindi 
 - `data/openshorts.db` (git-ignored): settings (caption style, language, layout, hook, save folder, chunk length, delete-recordings, chat options), live session registry, chat counts. Stays in the browser: sign-in, API keys, tutorial/nudge flags, editor UI state.
 - "delete each recording after it is clipped" checkbox (default on) in the live form.
 - If a job dies with `0xC0000142` or yt-dlp says ffmpeg is missing, the API was started from a windowless background shell; start it with `start-openshorts.cmd`.
+
+## Subtitle Studio (Gujarati subtitles)
+
+- "Subtitles" tab (`SubtitleStudioTab.jsx`, self-host only): upload a video, pick Gujarati / Hindi / English / Auto, pick the look with the same `CaptionStudio` card as the Clip Generator (own saved setting `subtitle_studio_style`). Output: the video with karaoke subtitles burned in at its own size/aspect, plus an `.srt`. "apply current look" re-burns from the saved transcript (no re-transcription).
+- Backend `subtitle_studio.py`: router `/api/subtitle-studio*` (local origin only, 404 when `BILLING_ENABLED`). One job at a time, each in a child process (`python subtitle_studio.py <job_dir>`), so model VRAM is freed when it exits. Files in `output/.subtitle_studio/<id>/` (dot dir: the job sweeper skips it); kept until deleted in the UI. A restart marks running jobs as stopped ("run again").
+- Model: faster-whisper `large-v3-turbo` (`SUBTITLE_STUDIO_MODEL`), GPU float16 when ctranslate2 sees CUDA, CPU int8 otherwise or on any GPU failure (`SUBTITLE_STUDIO_DEVICE=cpu|cuda` to force). First run downloads the model (~1.6 GB) to the Hugging Face cache.
+- `subtitles.SOURCE_LANGUAGES` now has `gu`; `LANGUAGE_MODELS` makes Gujarati default to `large-v3-turbo`. `WHISPER_MODEL_GU=<model or CTranslate2 dir>` overrides it (e.g. an IndicWhisper Gujarati checkpoint converted with `ct2-transformers-converter`).

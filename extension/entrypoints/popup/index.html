@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>OpenShorts Capture</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main>
+      <h1>OpenShorts Capture</h1>
+      <p id="app" class="row"></p>
+      <p id="folder" class="muted"></p>
+      <p id="tab" class="muted"></p>
+      <button id="toggle" type="button" disabled>Start recording this tab</button>
+      <dl id="stats"></dl>
+      <p id="error" class="error"></p>
+      <details>
+        <summary>App address</summary>
+        <input id="api" type="text" spellcheck="false" />
+        <button id="save-api" type="button">Save</button>
+      </details>
+      <p class="muted small">
+        Choose 2160p in YouTube's player menu if it is not already selected. The tab must stay open while recording.
+        Folder and part length come from the Live Recorder page.
+      </p>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

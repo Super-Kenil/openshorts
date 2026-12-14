@@ -21,7 +21,7 @@ function Field({ label, children }) {
     );
 }
 
-export default function CaptionStudio({ value, onChange, ready = true }) {
+export default function CaptionStudio({ value, onChange, ready = true, note, sampleText }) {
     const style = { ...DEFAULT_CAPTION_STYLE, ...(value || {}) };
     const [open, setOpen] = useState(() => {
         try { return localStorage.getItem('os_caption_studio_open') !== '0'; } catch { return true; }
@@ -43,7 +43,7 @@ export default function CaptionStudio({ value, onChange, ready = true }) {
         try { localStorage.setItem('os_caption_studio_open', open ? '1' : '0'); } catch { /* ignore */ }
     }, [open]);
 
-    const key = JSON.stringify([style, sample]);
+    const key = JSON.stringify([style, sample, sampleText]);
     useEffect(() => {
         if (!open || !ready) return undefined;
         const mine = ++seq.current;
@@ -53,7 +53,7 @@ export default function CaptionStudio({ value, onChange, ready = true }) {
                 const r = await apiJson('/api/caption-preview', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ style, text: sample || null }),
+                    body: JSON.stringify({ style, text: sample || sampleText || null }),
                 });
                 if (mine !== seq.current) return;
                 setFrames(r.frames || []);
@@ -183,8 +183,7 @@ export default function CaptionStudio({ value, onChange, ready = true }) {
                                 onChange={(e) => setSample(e.target.value)} />
                         </Field>
                         <p className="text-[11px] leading-relaxed text-muted">
-                            Applied to every clip of this run and saved for the next. The picture is drawn
-                            by the same renderer that burns the clips; the real clips use their own words.
+                            {note || 'Applied to every clip of this run and saved for the next. The picture is drawn by the same renderer that burns the clips; the real clips use their own words.'}
                         </p>
                     </div>
                     <div className="mx-auto w-[170px] sm:w-full">

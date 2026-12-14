@@ -25,6 +25,7 @@ import active_speaker
 import gpu_decode
 import gpu_render
 import camera_inset
+import facecam
 import punch_in
 import screencast_layout
 import layout_ranges
@@ -687,6 +688,12 @@ def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
     # whole frame into the middle of a blurred copy of itself. Skip the
     # classifier and every layout upgrade instead of trying to survive them.
     passthrough = source_already_fits(orig_w, orig_h, aspect_ratio)
+    gamer_box = None
+    if facecam.mode() and not force_strategy and not passthrough:
+        try:
+            gamer_box = camera_inset.detect(input_video)
+        except Exception as e:
+            print(f"   ⚠️ Facecam check failed ({e}) — using the normal layouts.")
     if force_strategy:
         strategies = [force_strategy] * len(scenes)
         content_ranges = []  # no screencast/inset upgrades over an explicit choice
@@ -696,6 +703,15 @@ def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
         content_ranges = []
         print(f"   ↕️  Source is already {orig_w}x{orig_h} vertical — "
               f"passing it through, no reframe")
+    elif gamer_box:
+        content_ranges = []
+        intervals = []
+        if facecam.mode() == "speaking":
+            intervals = facecam.speaking_intervals(input_video, gamer_box)
+        scene_boundaries, strategies = facecam.plan_scenes(scene_boundaries, intervals, fps)
+        shown = sum(1 for p_ in strategies if p_ == 'INSET')
+        print(f"   🎮 Gameplay layout, facecam {facecam.mode()} at {gamer_box}: "
+              f"{shown} of {len(strategies)} stretch(es) show it")
     else:
         strategies = m.analyze_scenes_strategy(input_video, scenes)
         if not content_ranges and screencast_layout.ENABLED:
@@ -708,7 +724,7 @@ def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
     # that begin past the last decoded frame, and those get dropped).
     splits = {}
     split_scene_of = {}
-    detected_splits = {} if passthrough else split_layout.detect_split_scenes(
+    detected_splits = {} if passthrough or gamer_box else split_layout.detect_split_scenes(
         input_video, scenes, strategies)
     for scene_idx, centres in detected_splits.items():
         strategies[scene_idx] = 'SPLIT'
@@ -748,7 +764,7 @@ def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
     # asking Gemini: offered as a fourth choice it answered "screencast" on all
     # five clips that had one, while camera_inset.detect finds all five with no
     # false positives. The box is fixed for the whole video, so it is found once.
-    inset = None
+    inset = gamer_box
     if content_ranges and screencast_layout.ENABLED:
         try:
             inset = camera_inset.detect(input_video)
@@ -760,6 +776,10 @@ def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
     screencasts = {}
     focus_crops = {}
     insets = {}
+    if gamer_box:
+        for (g_start, _g_end), g_plan in zip(scene_boundaries, strategies):
+            if g_plan == 'INSET':
+                insets[g_start] = gamer_box
     wide_count = 0
     inset_count = 0
     if content_ranges:
@@ -880,6 +900,10 @@ def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
                 bands[start_f] = screencast_layout.content_band(
                     out_h, screencast_layout.crop_content_height(
                         orig_h, out_w, out_h, focus_crops[start_f][1]))
+            elif strategy == 'WIDE' and gamer_box:
+                fg_h = full_width_content_height(orig_w, orig_h, out_w)
+                graph = facecam.covered_wide_filtergraph(out_w, out_h, fg_h, gamer_box, blurred_backdrop)
+                bands[start_f] = screencast_layout.content_band(out_h, fg_h)
             elif strategy == 'WIDE':
                 fg_h = full_width_content_height(orig_w, orig_h, out_w)
                 graph = general_filtergraph(out_w, out_h, fg_h)

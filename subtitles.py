@@ -16,7 +16,9 @@ _STDIO_CONFIGURED = False
 DEFAULT_WHISPER_MODEL = "small"
 
 
-SOURCE_LANGUAGES = ("en", "hi")
+SOURCE_LANGUAGES = ("en", "hi", "gu")
+
+LANGUAGE_MODELS = {"gu": "large-v3-turbo"}
 
 
 def source_language():
@@ -27,7 +29,8 @@ def source_language():
 def get_whisper_config():
     """Return the faster-whisper model config, overridable via env vars."""
     lang = source_language()
-    per_lang = os.environ.get(f"WHISPER_MODEL_{lang.upper()}", "").strip() if lang else ""
+    per_lang = (os.environ.get(f"WHISPER_MODEL_{lang.upper()}", "").strip()
+                or LANGUAGE_MODELS.get(lang, "")) if lang else ""
     return {
         "model_size": per_lang or os.environ.get("WHISPER_MODEL", DEFAULT_WHISPER_MODEL),
         "device": os.environ.get("WHISPER_DEVICE", "cpu"),

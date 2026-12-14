@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Upload, Sparkles, Youtube, Instagram, Share2, ChevronDown, Check, Activity, LayoutDashboard, Settings, Plus, History, X, Terminal, Shield, LayoutGrid, Image, Globe, RotateCcw, Calendar, AlertTriangle, KeyRound, Bot, Users, Smartphone, ExternalLink, Copy, CheckCircle2, Mail, Loader2, Download, Menu, Lock, Rocket, Radio } from 'lucide-react';
+import { Upload, Sparkles, Youtube, Instagram, Share2, ChevronDown, Check, Activity, LayoutDashboard, Settings, Plus, History, X, Terminal, Shield, LayoutGrid, Image, Globe, RotateCcw, Calendar, AlertTriangle, KeyRound, Bot, Users, Smartphone, ExternalLink, Copy, CheckCircle2, Mail, Loader2, Download, Menu, Lock, Rocket, Radio, Captions } from 'lucide-react';
 import KeyInput from './components/KeyInput';
 import MediaInput from './components/MediaInput';
 import McpConnectCard from './components/McpConnectCard';
@@ -27,6 +27,7 @@ import AdvancedBanner from './components/AdvancedBanner';
 import HistoryTab from './components/HistoryTab';
 import AutopilotTab from './components/AutopilotTab';
 import LiveRecorderTab from './components/LiveRecorderTab';
+import SubtitleStudioTab from './components/SubtitleStudioTab';
 import LiveSessionPanel from './components/LiveSessionPanel';
 import { LIVE_ACTIVE_STATES } from './lib/live';
 import TextWatermarkCard from './components/TextWatermarkCard';
@@ -1187,6 +1188,7 @@ function App() {
             chat_lead_seconds: data.chatLead,
             chat_sensitivity: data.chatSensitivity,
             caption_style: data.captionStyle || undefined,
+            facecam: data.facecam ? '1' : '0',
             start_at: data.startAt,
             language: data.language,
             job_options: Object.fromEntries(Object.entries({
@@ -1196,6 +1198,7 @@ function App() {
               auto_hook: data.autoHook ? '1' : '0',
               auto_hook_style: data.autoHook ? (data.autoHookStyle || 'pill') : null,
               layouts: data.layout && data.layout !== 'auto' ? data.layout : null,
+              facecam: data.facecam === undefined ? null : (data.facecam ? '1' : '0'),
             }).filter(([, v]) => v != null)),
           }),
         });
@@ -1243,6 +1246,7 @@ function App() {
         layouts: data.layout && data.layout !== 'auto' ? data.layout : null,
         language: data.language && data.language !== 'auto' ? data.language : null,
         caption_style: data.captionStyle ? JSON.stringify(data.captionStyle) : null,
+        facecam: data.facecam === undefined ? null : (data.facecam ? '1' : '0'),
         chat_spikes: data.chatSpikes ? '1' : null,
         chat_lead_seconds: data.chatSpikes ? data.chatLead : null,
         chat_sensitivity: data.chatSpikes ? data.chatSensitivity : null,
@@ -1482,8 +1486,9 @@ function App() {
     { id: 'ugc-gallery', ord: '05', icon: LayoutGrid, label: 'UGC Gallery', short: 'gallery', primary: true },
     { id: 'thumbnails', ord: '06', icon: Image, label: 'YouTube Studio', short: 'studio', primary: true },
     ...(!billingEnabled ? [{ id: 'live-recorder', ord: '07', icon: Radio, label: 'Live Recorder', short: 'record' }] : []),
+    ...(!billingEnabled ? [{ id: 'subtitle-studio', ord: '08', icon: Captions, label: 'Subtitles', short: 'subtitles' }] : []),
     ...(billingEnabled && isSignedIn ? [{ id: 'history', ord: '07', icon: History, label: 'History', short: 'history' }] : []),
-    { id: 'settings', ord: '08', icon: Settings, label: 'Settings', short: 'settings' },
+    { id: 'settings', ord: billingEnabled ? '08' : '09', icon: Settings, label: 'Settings', short: 'settings' },
   ];
   const activeNav = navItems.find((n) => n.id === activeTab);
 
@@ -2251,6 +2256,14 @@ function App() {
             <div className="h-full overflow-y-auto custom-scrollbar animate-fade">
               <div className="max-w-3xl mx-auto p-4 sm:p-6 md:p-8">
                 <LiveRecorderTab />
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'subtitle-studio' && (
+            <div className="h-full overflow-y-auto custom-scrollbar animate-fade">
+              <div className="max-w-3xl mx-auto p-4 sm:p-6 md:p-8">
+                <SubtitleStudioTab />
               </div>
             </div>
           )}

@@ -4087,6 +4087,10 @@ import live_clipper as _live_clipper
 app.include_router(_live_clipper.router)
 import settings_api as _settings_api
 app.include_router(_settings_api.router)
+import capture as _capture
+app.include_router(_capture.router)
+import subtitle_studio as _subtitle_studio
+app.include_router(_subtitle_studio.router)
 import caption_style as _caption_style
 import chat_spikes as _chat_spikes
 
@@ -5510,6 +5514,7 @@ async def process_endpoint(
     chat_lead_seconds: Optional[str] = Form(None),
     chat_sensitivity: Optional[str] = Form(None),
     chat_windows: Optional[str] = Form(None),
+    facecam: Optional[str] = Form(None),
 ):
     api_key = await resolve_gemini(request)
     if not api_key and not (llm_backend.active() and not BILLING_ENABLED):
@@ -5550,6 +5555,7 @@ async def process_endpoint(
         chat_lead_seconds = body.get("chat_lead_seconds")
         chat_sensitivity = body.get("chat_sensitivity")
         chat_windows = body.get("chat_windows")
+        facecam = body.get("facecam")
 
     language = str(language or "").strip().lower()
     if language in ("", "auto"):
@@ -5715,6 +5721,13 @@ async def process_endpoint(
             env["CAPTION_STYLE_JSON"] = json.dumps(_caption_style.resolve(raw_style))
     else:
         env.pop("CAPTION_STYLE_JSON", None)
+
+    if str(facecam).lower() in ("1", "true", "yes", "speaking"):
+        env["FACECAM_MODE"] = "speaking"
+    elif str(facecam).lower() in ("0", "false", "no", "off"):
+        env["FACECAM_MODE"] = "off"
+    else:
+        env.pop("FACECAM_MODE", None)
 
     if str(chat_spikes).lower() in ("1", "true", "yes"):
         env["CHAT_SPIKES"] = "1"
